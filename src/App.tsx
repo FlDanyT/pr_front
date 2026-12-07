@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 
 type View = { x: number; y: number; scale: number }
-type Tool = 'select' | 'hand' | 'sticky' | 'text' | 'rect' | 'ellipse'
-type ObjectType = 'cube' | 'sticky' | 'text' | 'rect' | 'ellipse'
-type BoardObject = { id: string; type: ObjectType; x: number; y: number; width: number; height: number; text: string }
+type Tool = 'select' | 'hand' | 'sticky' | 'text' | 'rect' | 'ellipse' | 'arrow'
+type ObjectType = 'cube' | 'sticky' | 'text' | 'rect' | 'ellipse' | 'arrow'
+type BoardObject = { id: string; type: ObjectType; x: number; y: number; width: number; height: number; text: string; color?: string; groupId?: string }
 type Drag = {
   pointerId: number
   kind: 'pan' | 'move' | 'resize'
@@ -14,6 +14,7 @@ type Drag = {
   width?: number
   height?: number
   id?: string
+  positions?: { id: string; x: number; y: number }[]
 }
 
 const GRID_STEP = 40
@@ -26,6 +27,7 @@ const tools: { id: Tool; icon: string; label: string }[] = [
   { id: 'text', icon: 'T', label: 'Текст' },
   { id: 'rect', icon: '□', label: 'Прямоугольник' },
   { id: 'ellipse', icon: '○', label: 'Круг' },
+  { id: 'arrow', icon: '→', label: 'Стрелка' },
 ]
 
 export default function App() {
@@ -41,7 +43,8 @@ export default function App() {
   const [objects, setObjects] = useState<BoardObject[]>([
     { id: 'cube', type: 'cube', x: -48, y: -48, width: 96, height: 96, text: '' },
   ])
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const selectedId = selectedIds[0] ?? null
   const [editingId, setEditingId] = useState<string | null>(null)
   const [isDragging, setIsDragging] = useState(false)
 
@@ -86,7 +89,7 @@ export default function App() {
   const onPointerDown = (event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0 && event.button !== 1) return
     if (event.button === 1 || tool === 'hand' || tool === 'select') {
-      if (tool === 'select') setSelectedId(null)
+      if (tool === 'select') setSelectedIds([])
       beginPan(event)
       return
     }
@@ -94,10 +97,11 @@ export default function App() {
     const x = (event.clientX - rect.left - view.x) / view.scale
     const y = (event.clientY - rect.top - view.y) / view.scale
     const width = tool === 'text' || tool === 'sticky' ? 180 : 120
-    const height = tool === 'text' ? 60 : tool === 'sticky' ? 150 : 120
+    const height = tool === 'text' ? 60 : tool === 'sticky' ? 150 : tool === 'arrow' ? 50 : 120
     const id = crypto.randomUUID()
-    setObjects(current => [...current, { id, type: tool, x: x - width / 2, y: y - height / 2, width, height, text: '' }])
-    setSelectedId(id)
+    const color = tool === 'sticky' ? '#eef1b9' : tool === 'ellipse' ? '#f7d7d2' : tool === 'text' || tool === 'arrow' ? '#29413f' : '#bce6e1'
+    setObjects(current => [...current, { id, type: tool, x: x - width / 2, y: y - height / 2, width, height, text: '', color }])
+    setSelectedIds([id])
     pendingEdit.current = tool === 'text' || tool === 'sticky' ? id : null
     setTool('select')
   }
@@ -107,12 +111,21 @@ export default function App() {
     if (event.button !== 0 && event.button !== 1) return
     if (tool === 'hand' || event.button === 1) { beginPan(event); return }
     if (editingId === object.id) return
+    const members = object.groupId ? objects.filter(item => item.groupId === object.groupId).map(item => item.id) : [object.id]
+    if (event.shiftKey || event.ctrlKey || event.metaKey) {
+      setSelectedIds(current => members.every(id => current.includes(id))
+        ? current.filter(id => !members.includes(id))
+        : [...new Set([...current, ...members])])
+      return
+    }
+    const ids = selectedIds.includes(object.id) ? selectedIds : members
     event.currentTarget.setPointerCapture(event.pointerId)
     dragRef.current = {
       pointerId: event.pointerId, kind: 'move', startX: event.clientX, startY: event.clientY,
       x: object.x, y: object.y, id: object.id,
+      positions: objects.filter(item => ids.includes(item.id)).map(item => ({ id: item.id, x: item.x, y: item.y })),
     }
-    setSelectedId(object.id)
+    setSelectedIds(ids)
   }
 
   const onResizeDown = (event: PointerEvent<HTMLButtonElement>, object: BoardObject) => {
@@ -133,12 +146,13 @@ export default function App() {
       setView(current => ({ ...current, x: drag.x + dx, y: drag.y + dy }))
       return
     }
-    setObjects(current => current.map(object => object.id === drag.id ? {
-      ...object,
-      ...(drag.kind === 'move'
-        ? { x: drag.x + dx / view.scale, y: drag.y + dy / view.scale }
-        : { width: Math.max(40, drag.width! + dx / view.scale), height: Math.max(40, drag.height! + dy / view.scale) }),
-    } : object))
+    setObjects(current => current.map(object => {
+      if (drag.kind === 'move') {
+        const start = drag.positions?.find(item => item.id === object.id)
+        return start ? { ...object, x: start.x + dx / view.scale, y: start.y + dy / view.scale } : object
+      }
+      return object.id === drag.id ? { ...object, width: Math.max(40, drag.width! + dx / view.scale), height: Math.max(40, drag.height! + dy / view.scale) } : object
+    }))
   }
 
   const stopDragging = (event: PointerEvent<HTMLElement>) => {
@@ -154,6 +168,42 @@ export default function App() {
   const updateText = (id: string, text: string) => {
     setObjects(current => current.map(object => object.id === id ? { ...object, text } : object))
   }
+
+  const duplicateSelected = () => {
+    const originals = objects.filter(object => selectedIds.includes(object.id))
+    if (!originals.length) return
+    const newGroupIds = new Map<string, string>()
+    const copies = originals.map(object => {
+      if (object.groupId && !newGroupIds.has(object.groupId)) newGroupIds.set(object.groupId, crypto.randomUUID())
+      return {
+        ...object, id: crypto.randomUUID(), x: object.x + 24, y: object.y + 24,
+        groupId: object.groupId ? newGroupIds.get(object.groupId) : undefined,
+      }
+    })
+    setObjects(current => [...current, ...copies])
+    setSelectedIds(copies.map(object => object.id))
+    setEditingId(null)
+  }
+
+  const deleteSelected = () => {
+    if (!selectedIds.length) return
+    setObjects(current => current.filter(object => !selectedIds.includes(object.id)))
+    setSelectedIds([])
+    setEditingId(null)
+  }
+
+  const groupSelected = () => {
+    if (selectedIds.length < 2) return
+    const groupId = crypto.randomUUID()
+    setObjects(current => current.map(object => selectedIds.includes(object.id) ? { ...object, groupId } : object))
+  }
+
+  const ungroupSelected = () => {
+    setObjects(current => current.map(object => selectedIds.includes(object.id) ? { ...object, groupId: undefined } : object))
+  }
+
+  const selectedColor = objects.find(object => object.id === selectedId)?.color ?? '#31a8a5'
+  const hasGroup = objects.some(object => selectedIds.includes(object.id) && object.groupId)
 
   return (
     <main
@@ -174,8 +224,12 @@ export default function App() {
         {objects.map(object => (
           <div
             key={object.id}
-            className={`board-object board-object--${object.type}${selectedId === object.id ? ' board-object--selected' : ''}`}
-            style={{ left: object.x, top: object.y, width: object.width, height: object.height }}
+            className={`board-object board-object--${object.type}${selectedIds.includes(object.id) ? ' board-object--selected' : ''}`}
+            style={{
+              left: object.x, top: object.y, width: object.width, height: object.height,
+              ...(object.type === 'sticky' || object.type === 'rect' || object.type === 'ellipse' ? { backgroundColor: object.color } : {}),
+              ...(object.type === 'text' ? { color: object.color } : {}),
+            }}
             onPointerDown={event => onObjectDown(event, object)}
             onDoubleClick={event => {
               event.stopPropagation()
@@ -184,9 +238,14 @@ export default function App() {
           >
             {object.type === 'cube' ? (
               <svg className="cube" viewBox="0 0 96 96" role="img" aria-label="Куб">
-                <polygon points="48,7 88,28 48,49 8,28" fill="#81d0ca" />
-                <polygon points="8,28 48,49 48,89 8,68" fill="#31a8a5" />
-                <polygon points="48,49 88,28 88,68 48,89" fill="#157b7d" />
+                <polygon points="48,7 88,28 48,49 8,28" fill={object.color ?? '#81d0ca'} opacity=".7" />
+                <polygon points="8,28 48,49 48,89 8,68" fill={object.color ?? '#31a8a5'} opacity=".85" />
+                <polygon points="48,49 88,28 88,68 48,89" fill={object.color ?? '#157b7d'} />
+              </svg>
+            ) : object.type === 'arrow' ? (
+              <svg className="arrow" viewBox="0 0 120 50" preserveAspectRatio="none" role="img" aria-label="Стрелка">
+                <line x1="5" y1="25" x2="102" y2="25" stroke={object.color} strokeWidth="4" />
+                <polygon points="100,14 118,25 100,36" fill={object.color} />
               </svg>
             ) : (object.type === 'text' || object.type === 'sticky') && editingId === object.id ? (
               <textarea
@@ -200,7 +259,7 @@ export default function App() {
             ) : object.type === 'text' || object.type === 'sticky' ? (
               <span className="object-text">{object.text || (object.type === 'sticky' ? 'Заметка' : 'Текст')}</span>
             ) : null}
-            {selectedId === object.id && editingId !== object.id && (
+            {selectedIds.includes(object.id) && editingId !== object.id && (
               <button className="resize-handle" type="button" aria-label="Изменить размер" onPointerDown={event => onResizeDown(event, object)} />
             )}
           </div>
@@ -221,6 +280,18 @@ export default function App() {
             <span>{item.label}</span>
           </button>
         ))}
+        <div className="tool-actions">
+          <label className="color-control">Цвет
+            <input type="color" value={selectedColor} disabled={!selectedIds.length} aria-label="Цвет объектов" onChange={event => {
+              const color = event.target.value
+              setObjects(current => current.map(object => selectedIds.includes(object.id) ? { ...object, color } : object))
+            }} />
+          </label>
+          <button type="button" disabled={selectedIds.length < 2} onClick={groupSelected}>Группировать</button>
+          <button type="button" disabled={!hasGroup} onClick={ungroupSelected}>Разгруппировать</button>
+          <button type="button" disabled={!selectedIds.length} onClick={duplicateSelected}>Копия</button>
+          <button type="button" disabled={!selectedIds.length} onClick={deleteSelected}>Удалить</button>
+        </div>
       </nav>
     </main>
   )
